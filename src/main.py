@@ -85,16 +85,26 @@ def process_item(cur, source: dict, item: dict) -> None:
         return
 
     summary = summarize_item(source["vendor"], verdict["pattern_category"], item.get("title"), content)
-    candidate_text = f"{summary['what_changed']}\n\n{summary['why_it_matters']}"
+    # .get() with fallbacks rather than assuming every field is always
+    # present: tool_choice forcing the schema doesn't guarantee it survives
+    # a response truncated by max_tokens mid-JSON on an unusually long item
+    # (confirmed happening against the real API, not theoretical) — a
+    # truncated finding with an empty stack_components is still useful for
+    # human review; a hard crash on that one item isn't.
+    title = summary.get("title") or "(untitled finding)"
+    what_changed = summary.get("what_changed") or ""
+    why_it_matters = summary.get("why_it_matters") or ""
+    stack_components = summary.get("stack_components") or []
+    candidate_text = f"{what_changed}\n\n{why_it_matters}"
 
     duplicate_id = find_duplicate(cur, source["vendor"], candidate_text)
     if duplicate_id:
         db.merge_source_into_finding(cur, duplicate_id, item.get("raw_url"), item["id"])
         db.mark_item_status(cur, item["id"], "summarized")
-        print(f"  merged into existing finding {duplicate_id}: {summary['title']}")
+        print(f"  merged into existing finding {duplicate_id}: {title}")
         return
 
-    slug_base = slugify(f"{source['vendor']}-{summary['title']}")
+    slug_base = slugify(f"{source['vendor']}-{title}")
     slug = f"{slug_base}-{uuid.uuid4().hex[:6]}"  # collision-proofing without a lookup round-trip
 
     finding_id = db.insert_finding(
@@ -103,17 +113,17 @@ def process_item(cur, source: dict, item: dict) -> None:
             "vendor": source["vendor"],
             "pattern_category": verdict["pattern_category"],
             "slug": slug,
-            "title": summary["title"],
-            "what_changed": summary["what_changed"],
-            "why_it_matters": summary["why_it_matters"],
-            "stack_components": summary["stack_components"],
+            "title": title,
+            "what_changed": what_changed,
+            "why_it_matters": why_it_matters,
+            "stack_components": stack_components,
             "source_urls": [item["raw_url"]] if item.get("raw_url") else [],
             "source_item_ids": [item["id"]],
             "confidence": verdict["confidence"],
         },
     )
     db.mark_item_status(cur, item["id"], "summarized")
-    print(f"  new finding {finding_id}: {summary['title']}")
+    print(f"  new finding {finding_id}: {title}")
 
 
 def main() -> None:
