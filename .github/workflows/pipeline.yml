@@ -1,0 +1,54 @@
+name: Poll, classify, and summarize
+
+# Runs hourly rather than at the default 6h cadence itself — db.get_due_sources()
+# does the actual per-source cadence check in SQL (design.md §2's "Cadence
+# trade-off"), so running the workflow more often than any single source's
+# cadence just means each source gets polled close to its own schedule
+# instead of everything syncing to whatever this workflow's interval is.
+on:
+  schedule:
+    - cron: "0 * * * *" # every hour
+  workflow_dispatch: {} # manual trigger from the Actions tab
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+      # Named PIPELINE_GITHUB_TOKEN rather than GITHUB_TOKEN — that name is
+      # reserved for the token GitHub Actions injects automatically for the
+      # runner itself, and shadowing it causes confusing auth failures. Same
+      # convention github-activity-pipeline's workflow uses.
+      GITHUB_TOKEN: ${{ secrets.PIPELINE_GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pipeline
+        working-directory: src
+        run: python main.py
+
+      - name: Notify on failure
+        # Same Telegram bot/chat damienkedwardstech pings for business
+        # inquiries and github-activity-pipeline failures — a failed run
+        # here sits unattended for up to an hour otherwise.
+        if: failure()
+        run: |
+          TEXT="research_agent pipeline run failed: ${REPO}
+          ${RUN_URL}"
+          curl -sf -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -H "content-type: application/json" \
+            -d "$(jq -n --arg chat_id "$TELEGRAM_ADMIN_CHAT_ID" --arg text "$TEXT" '{chat_id: $chat_id, text: $text}')"
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
