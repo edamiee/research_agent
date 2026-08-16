@@ -129,8 +129,8 @@ def main() -> None:
             try:
                 raw_items = fetch_raw_items(source)
                 with conn.cursor() as cur:
-                    new_items = db.insert_source_items(cur, source["id"], raw_items)
-                    db.record_source_poll(cur, source["id"], ok=True, new_item_count=len(new_items))
+                    inserted_count = db.insert_source_items(cur, source["id"], raw_items)
+                    db.record_source_poll(cur, source["id"], ok=True, new_item_count=inserted_count)
                 conn.commit()
             except Exception as err:  # one dead source shouldn't fail the run
                 print(f"  fetch failed: {err}", file=sys.stderr)
@@ -139,8 +139,16 @@ def main() -> None:
                 conn.commit()
                 continue
 
-            print(f"  {len(new_items)} new item(s)")
-            for item in new_items:
+            with conn.cursor() as cur:
+                # Not just this run's newly-inserted rows — every item still
+                # 'pending' for this source, so one stuck on a prior failed
+                # run (bad key, timeout) gets retried here too. See
+                # db.get_pending_items()'s docstring.
+                pending_items = db.get_pending_items(cur, source["id"])
+            conn.commit()
+
+            print(f"  {inserted_count} new item(s), {len(pending_items)} pending to process")
+            for item in pending_items:
                 try:
                     with conn.cursor() as cur:
                         process_item(cur, source, item)

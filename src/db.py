@@ -91,30 +91,52 @@ def record_source_poll(cur, source_id: str, ok: bool, new_item_count: int) -> No
         )
 
 
-def insert_source_items(cur, source_id: str, items: list[dict]) -> list[dict]:
+def insert_source_items(cur, source_id: str, items: list[dict]) -> int:
     """Upserts raw items on (source_id, external_id) — that unique
-    constraint IS the dedup check (see design.md §2). Returns only the rows
-    that were newly inserted (not previously seen), since those are the
-    only ones worth classifying."""
+    constraint IS the dedup check (see design.md §2). Returns a count only;
+    callers should use get_pending_items() to decide what to process, not
+    this function's return value (see that function's docstring for why)."""
     if not items:
-        return []
+        return 0
 
-    new_items: list[dict] = []
+    inserted = 0
     for item in items:
         cur.execute(
             """
             insert into research_source_items (source_id, external_id, title, raw_url, raw_content)
             values (%s, %s, %s, %s, %s)
             on conflict (source_id, external_id) do nothing
-            returning id, source_id, external_id, title, raw_url, raw_content
+            returning id
             """,
             (source_id, item["external_id"], item.get("title"), item.get("raw_url"), item.get("raw_content")),
         )
-        row = cur.fetchone()
-        if row:
-            cols = [c.name for c in cur.description]
-            new_items.append(dict(zip(cols, row)))
-    return new_items
+        if cur.fetchone():
+            inserted += 1
+    return inserted
+
+
+def get_pending_items(cur, source_id: str, limit: int = 50) -> list[dict]:
+    """Every item still status='pending' for this source — not just ones
+    fetched this run. Processing only the return value of
+    insert_source_items() was a real bug: an item that fails classify()
+    (a bad API key, a transient timeout) stays 'pending' forever, since the
+    unique(source_id, external_id) constraint means it's never "new" again
+    on a future fetch — on conflict do nothing means it's silently skipped
+    by insert_source_items() every time after the first. Querying pending
+    status directly, independent of what was just fetched, is what actually
+    guarantees a stuck item gets retried the next time its source runs."""
+    cur.execute(
+        """
+        select id, source_id, external_id, title, raw_url, raw_content
+        from research_source_items
+        where source_id = %s and status = 'pending'
+        order by fetched_at asc
+        limit %s
+        """,
+        (source_id, limit),
+    )
+    cols = [c.name for c in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
 def mark_item_status(cur, item_id: str, status: str) -> None:
