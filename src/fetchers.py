@@ -19,12 +19,26 @@ import requests
 from bs4 import BeautifulSoup
 
 GITHUB_API = "https://api.github.com"
+MAX_RSS_ITEMS = 25  # some feeds carry years of history; every new item costs a Claude call
 
 
 def fetch_rss(url: str) -> list[dict]:
-    parsed = feedparser.parse(url)
+    # Fetched with requests because feedparser.parse(url) hides HTTP and
+    # network errors, making a blocked feed look like a healthy empty one.
+    res = requests.get(url, headers={"user-agent": "pipeline-research-agent/1.0"}, timeout=20)
+    res.raise_for_status()
+    parsed = feedparser.parse(res.content)
+    if parsed.bozo and not parsed.entries:
+        raise ValueError(f"not a readable feed: {parsed.bozo_exception}")
+
+    # Stable sort: undated entries go last, in feed order.
+    entries = sorted(
+        parsed.entries,
+        key=lambda e: tuple(e.get("published_parsed") or e.get("updated_parsed") or ()),
+        reverse=True,
+    )
     items = []
-    for entry in parsed.entries:
+    for entry in entries[:MAX_RSS_ITEMS]:
         external_id = entry.get("id") or entry.get("link") or entry.get("title", "")
         raw_content = entry.get("summary") or entry.get("description") or ""
         items.append(
