@@ -10,6 +10,11 @@ on:
     - cron: "0 * * * *" # every hour
   workflow_dispatch: {} # manual trigger from the Actions tab
 
+# Pacing for Voyage's free tier can push a big run past the hourly schedule.
+# Overlapping runs would process the same pending items twice.
+concurrency:
+  group: pipeline
+
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
