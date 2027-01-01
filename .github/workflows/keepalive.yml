@@ -1,0 +1,38 @@
+name: Keepalive
+
+# GitHub disables scheduled workflows in a public repo after 60 days with
+# no repository activity, which silently stops pipeline.yml (and this repo's
+# freshness check). This job pushes an empty commit to the default branch
+# whenever the latest commit is older than 45 days, which resets that timer.
+# If you've committed recently it does nothing, so it adds no noise to history.
+on:
+  schedule:
+    - cron: "17 9 * * 1" # Mondays 09:17 UTC; a weekly check comfortably beats a 60-day limit
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Push an empty commit if the repo has been quiet for 45+ days
+        run: |
+          LAST_COMMIT=$(git log -1 --format=%ct)
+          DAYS_SINCE=$(( ($(date +%s) - LAST_COMMIT) / 86400 ))
+          echo "Last commit was ${DAYS_SINCE} days ago."
+
+          if [ "$DAYS_SINCE" -lt 45 ]; then
+            echo "Recent activity found; nothing to do."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "Keepalive: prevent scheduled workflows from being auto-disabled"
+          git push
