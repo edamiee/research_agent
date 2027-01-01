@@ -127,6 +127,8 @@ def process_item(cur, source: dict, item: dict) -> None:
 
 
 def main() -> None:
+    failed_items = 0
+
     with db.connection() as conn:
         with conn.cursor() as cur:
             due_sources = db.get_due_sources(cur)
@@ -165,7 +167,13 @@ def main() -> None:
                     conn.commit()
                 except Exception as err:  # one bad item shouldn't lose the rest of the source
                     conn.rollback()
+                    failed_items += 1
                     print(f"  item {item['id']} failed: {err}", file=sys.stderr)
+
+    # Exit non-zero only after every source has been processed, so the
+    # workflow's Telegram alert fires. Failed items stay 'pending' and retry.
+    if failed_items:
+        sys.exit(f"{failed_items} item(s) failed; see errors above")
 
     print("done")
 
